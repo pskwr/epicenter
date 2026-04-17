@@ -10,6 +10,7 @@ import { recordings } from '$lib/state/recordings.svelte';
 import { settings } from '$lib/state/settings.svelte';
 import { transformations } from '$lib/state/transformations.svelte';
 import { vadRecorder } from '$lib/state/vad-recorder.svelte';
+import * as recordingIndicatorWindow from '$routes/recording-indicator/recordingIndicatorWindow.tauri';
 import * as transformClipboardWindow from '$routes/transform-clipboard/transformClipboardWindow.tauri';
 import { delivery } from './delivery';
 import { notify } from './notify';
@@ -56,6 +57,12 @@ const startManualRecording = defineMutation({
 		}
 		isRecordingOperationBusy = true;
 
+		// Show the indicator immediately so the user gets sub-100ms feedback
+		// when firing from a global shortcut — otherwise the pill doesn't
+		// appear until after audio device init (pipewire/ALSA acquisition
+		// typically adds 500ms-1s on top of the binary cold-start).
+		recordingIndicatorWindow.show('recording');
+
 		settings.set('recording.mode', 'manual');
 
 		const toastId = nanoid();
@@ -73,6 +80,7 @@ const startManualRecording = defineMutation({
 
 		if (startRecordingError) {
 			notify.error({ id: toastId, ...startRecordingError });
+			recordingIndicatorWindow.hide();
 			return Ok(undefined);
 		}
 
@@ -170,6 +178,7 @@ const stopManualRecording = defineMutation({
 		});
 		console.info('Recording stopped');
 		sound.playSoundIfEnabled('manual-stop');
+		recordingIndicatorWindow.setState('transcribing');
 
 		// Log manual recording completion
 		let duration: number | undefined;
@@ -184,15 +193,21 @@ const stopManualRecording = defineMutation({
 		});
 
 		// Pipeline runs after mutex is released - new recordings can start
-		// while transcription/transformation are in progress
-		await processRecordingPipeline({
-			blob,
-			recordingId,
-			toastId,
-			completionTitle: '✨ Recording Complete!',
-			completionDescription: 'Recording saved and session closed successfully',
-		});
-
+		// while transcription/transformation are in progress.
+		// Hide indicator in finally so the pill doesn't get stuck on
+		// "Transcribing" if the pipeline throws (e.g. model not configured).
+		try {
+			await processRecordingPipeline({
+				blob,
+				recordingId,
+				toastId,
+				completionTitle: '✨ Recording Complete!',
+				completionDescription:
+					'Recording saved and session closed successfully',
+			});
+		} finally {
+			recordingIndicatorWindow.hide();
+		}
 		return Ok(undefined);
 	},
 });
@@ -399,6 +414,7 @@ export const actions = {
 					});
 					sound.playSoundIfEnabled('manual-cancel');
 					console.info('Recording cancelled');
+					recordingIndicatorWindow.hide();
 					break;
 				}
 			}
@@ -655,7 +671,9 @@ async function processRecordingPipeline({
 		return;
 	}
 
-	// Transcription succeeded - deliver text immediately
+	// Transcription succeeded - slide the pill out. The OS window stays shown
+	// (it never had focus), so the paste that follows goes to the user's app.
+	recordingIndicatorWindow.hide();
 	sound.playSoundIfEnabled('transcriptionComplete');
 	await delivery.deliverTranscriptionResult({
 		text: transcribedText,

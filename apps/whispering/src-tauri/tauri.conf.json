@@ -75,7 +75,12 @@
 			"assetProtocol": {
 				"enable": true,
 				"scope": [
-					"**"
+					"**",
+					"/**",
+					"$APPDATA/**",
+					"$APPLOCALDATA/**",
+					"$HOME/**",
+					"$TEMP/**"
 				]
 			}
 		}
